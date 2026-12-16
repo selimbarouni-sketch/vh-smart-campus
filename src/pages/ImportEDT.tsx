@@ -7,11 +7,16 @@ import { actionsSurAnciennes, ciblesImport, ErreurPublication, modifierSeances, 
 import { instantLocal } from '../domain/temps';
 import type { ImportEDT as Import, Seance, TypeDocument } from '../domain/types';
 import { bilan, verifierSeances } from '../domain/verification';
+import { lireIcs, seancesDepuisOccurrences, type OccurrenceIcs } from '../domain/importIcs';
 import { nouvelId } from '../extraction/analyseTableau';
 import { chargerDocument, extraireDocument, imagePourVision, type DocumentCharge } from '../extraction/navigateur';
 import { seancesDepuisVision } from '../extraction/vision';
 
 const ETAPES = ['Document', 'Extraction', 'Vérification', 'Publication'];
+
+/** Calendrier exporté depuis PRONOTE (format ICS). */
+const estIcs = (nom: string, type: string) => /\.ics$/i.test(nom) || type === 'text/calendar';
+interface CalendrierIcs { fichier: File; occurrences: OccurrenceIcs[]; avertissements: string[] }
 
 export function ImportEDT() {
   const { depot, utilisateur, maintenant } = useApp();
@@ -55,6 +60,7 @@ export function ImportEDT() {
   const { donnee: imports, recharger: rechargerImports } = useDonnee(() => depot.listerImports(), [depot]);
 
   const [doc, setDoc] = useState<DocumentCharge | null>(null);
+  const [ics, setIcs] = useState<CalendrierIcs | null>(null);
   const [apercus, setApercus] = useState<string[]>([]);
   const [typeDoc, setTypeDoc] = useState<TypeDocument>('classe');
   const [cible, setCible] = useState('');
@@ -90,7 +96,7 @@ export function ImportEDT() {
         const existant = await depot.lireImport(id);
         if (!existant) { setErreur('Import introuvable.'); return; }
         setImp(existant);
-        if (existant.cheminStockage) {
+        if (existant.cheminStockage && !estIcs(existant.fichierNom, existant.fichierType)) {
           try {
             const url = await depot.urlSource(existant.cheminStockage);
             const blob = await (await fetch(url)).blob();
@@ -104,9 +110,18 @@ export function ImportEDT() {
   }, [id, depot]);
 
   const choisirFichier = async (f: File | undefined) => {
-    setErreur(null); setDoc(null); setApercus([]);
+    setErreur(null); setDoc(null); setIcs(null); setApercus([]);
     if (!f) return;
     if (f.size > 25 * 1024 * 1024) { setErreur('Fichier trop volumineux (25 Mo maximum).'); return; }
+    if (estIcs(f.name, f.type)) {
+      try {
+        const lu = lireIcs(await f.text());
+        if (lu.occurrences.length === 0) { setErreur('Aucun cours lisible dans ce fichier ICS (export PRONOTE attendu).'); return; }
+        setIcs({ fichier: f, ...lu });
+        if (typeDoc === 'multi_classes') setTypeDoc('classe');
+      } catch (e) { setErreur(messageErreur(e)); }
+      return;
+    }
     try {
       const d = await chargerDocument(f);
       setDoc(d);
@@ -115,6 +130,7 @@ export function ImportEDT() {
   };
 
   const lancerExtraction = async () => {
+    if (ics) return importerIcs();
     if (!doc || !utilisateur || !calendrier) return;
     setErreur(null);
     const ciblesParDefaut = typeDoc === 'multi_classes' ? [] : cible ? [cible] : [];
@@ -140,6 +156,40 @@ export function ImportEDT() {
       naviguer(`/edt/import/${idImport}`, { replace: true });
     } catch (e) {
       setErreur(`Échec de l'extraction : ${messageErreur(e)}`);
+    } finally {
+      setProgression(null);
+    }
+  };
+
+  // Calendrier PRONOTE : chaque cours devient une séance d'une semaine type (A, B ou toutes), à vérifier comme une extraction.
+  const importerIcs = async () => {
+    if (!ics || !utilisateur || !calendrier) return;
+    setErreur(null);
+    if (!cible) { setErreur('Indiquez la classe ou le groupe concerné par ce calendrier.'); return; }
+    const idImport = `imp-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+    try {
+      setProgression({ message: 'Enregistrement du calendrier source…', part: 0.3 });
+      const chemin = await depot.televerserSource(idImport, ics.fichier);
+      const seances = seancesDepuisOccurrences(ics.occurrences, cible, calendrier).map((s) => ({ ...s, id: nouvelId(), page: 1 }));
+      const versions = await depot.listerVersions();
+      const nouveau: Import = {
+        id: idImport, fichierNom: ics.fichier.name, fichierType: ics.fichier.type || 'text/calendar', cheminStockage: chemin, nbPages: 1,
+        typeDocument: typeDoc, ciblesParDefaut: [cible], importePar: utilisateur.uid, importeParNom: utilisateur.nom,
+        importeLe: maintenant().toISOString(), statut: 'brouillon',
+        version: prochaineVersion([cible], versions), validiteDebut: debut, validiteFin: fin,
+        seances, extraction: [{ methode: 'ics', pages: [1], details: `${ics.occurrences.length} cours lus` }],
+        avertissements: [
+          ...ics.avertissements,
+          `${ics.occurrences.length} cours du calendrier regroupés en ${seances.length} séance(s) de semaine type. L'enseignant n'est pas fourni par le fichier ICS : complétez-le si besoin (texte PRONOTE conservé dans chaque séance).`,
+        ],
+      };
+      await depot.enregistrerImport(nouveau);
+      setImp(nouveau);
+      setEnregistre(true);
+      rechargerImports();
+      naviguer(`/edt/import/${idImport}`, { replace: true });
+    } catch (e) {
+      setErreur(`Échec de l'import du calendrier : ${messageErreur(e)}`);
     } finally {
       setProgression(null);
     }
@@ -227,8 +277,8 @@ export function ImportEDT() {
       {!imp && (
         <section className="carte formulaire">
           <h2>A. Document</h2>
-          <label>Fichier (PDF, JPG, JPEG ou PNG)
-            <input type="file" accept="application/pdf,image/jpeg,image/png,.pdf,.jpg,.jpeg,.png" onChange={(e) => choisirFichier(e.target.files?.[0])} data-testid="fichier-edt" />
+          <label>Fichier (PDF, JPG, JPEG, PNG ou calendrier ICS exporté de PRONOTE)
+            <input type="file" accept="application/pdf,image/jpeg,image/png,text/calendar,.pdf,.jpg,.jpeg,.png,.ics" onChange={(e) => choisirFichier(e.target.files?.[0])} data-testid="fichier-edt" />
           </label>
           {doc && (
             <div className="infos-fichier">
@@ -236,10 +286,16 @@ export function ImportEDT() {
               <div className="apercus">{apercus.map((a, i) => <img key={i} src={a} alt={`Aperçu de la page ${i + 1}`} />)}</div>
             </div>
           )}
+          {ics && (
+            <div className="infos-fichier" data-testid="infos-ics">
+              <strong>{ics.fichier.name}</strong> · calendrier ICS · {ics.occurrences.length} cours lus
+              {ics.avertissements.length > 0 && <> · {ics.avertissements.length} événement(s) ignoré(s)</>}
+            </div>
+          )}
           <fieldset>
             <legend>Le document concerne</legend>
             <label className="case"><input type="radio" checked={typeDoc === 'classe'} onChange={() => { setTypeDoc('classe'); setCible(''); setClasseSaisie(''); }} /> une classe</label>
-            <label className="case"><input type="radio" checked={typeDoc === 'multi_classes'} onChange={() => { setTypeDoc('multi_classes'); setCible(''); }} /> plusieurs classes (une classe par page ou par case)</label>
+            <label className="case"><input type="radio" disabled={!!ics} checked={typeDoc === 'multi_classes'} onChange={() => { setTypeDoc('multi_classes'); setCible(''); }} /> plusieurs classes (une classe par page ou par case)</label>
             <label className="case"><input type="radio" checked={typeDoc === 'groupe'} onChange={() => { setTypeDoc('groupe'); setCible(''); }} /> un groupe de spécialité ou une option</label>
           </fieldset>
           {typeDoc === 'classe' && (
@@ -262,7 +318,7 @@ export function ImportEDT() {
             <label>Valable du <input type="date" value={debut} onChange={(e) => setDebut(e.target.value)} /></label>
             <label>au <input type="date" value={fin} onChange={(e) => setFin(e.target.value)} /></label>
           </div>
-          <button className="bouton principal" disabled={!doc || !!progression} onClick={lancerExtraction}>Lancer l'extraction</button>
+          <button className="bouton principal" disabled={(!doc && !ics) || !!progression} onClick={lancerExtraction}>{ics ? 'Importer le calendrier' : "Lancer l'extraction"}</button>
           {progression && <Progression {...progression} />}
         </section>
       )}
@@ -427,4 +483,4 @@ async function rendreApercus(d: DocumentCharge): Promise<string[]> {
 const LIBELLES_STATUT: Record<Import['statut'], string> = {
   brouillon: 'Brouillon (non vérifié)', verifie: 'Vérifié, non publié', publie: 'Publié', archive: 'Archivé', rejete: 'Rejeté',
 };
-const LIBELLES_METHODE = { texte_pdf: 'texte du PDF', ocr: 'OCR', vision: 'analyse multimodale', manuel: 'saisie manuelle' } as const;
+const LIBELLES_METHODE = { texte_pdf: 'texte du PDF', ocr: 'OCR', vision: 'analyse multimodale', manuel: 'saisie manuelle', ics: 'calendrier ICS (PRONOTE)' } as const;

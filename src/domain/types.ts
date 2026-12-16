@@ -92,7 +92,7 @@ export type StatutImport = 'brouillon' | 'verifie' | 'publie' | 'archive' | 'rej
 export type TypeDocument = 'classe' | 'multi_classes' | 'groupe';
 
 export interface MethodeExtraction {
-  methode: 'texte_pdf' | 'ocr' | 'vision' | 'manuel';
+  methode: 'texte_pdf' | 'ocr' | 'vision' | 'manuel' | 'ics';
   pages: number[];
   details?: string;
 }

@@ -3,9 +3,9 @@
 Application web mobile (PWA installable : le service worker `public/sw.js` ne met en cache que l'interface, jamais les données), entièrement en français, avec deux modules qui utilisent le **même QR code élève** :
 
 - **CANTINE** : scan rapide, enregistrement des passages, blocage des doubles passages, historique et exports.
-- **EMPLOI DU TEMPS** : import des emplois du temps (PDF texte, PDF scanné, photo), extraction, vérification obligatoire, publication, puis affichage instantané du cours en cours après un scan.
+- **EMPLOI DU TEMPS** : import des emplois du temps (PDF texte, PDF scanné, photo, calendrier ICS exporté de PRONOTE), extraction, vérification obligatoire, publication, puis affichage instantané du cours en cours après un scan.
 
-Technologies : React + TypeScript + Vite, Firebase (Auth, Firestore, Storage, Cloud Functions), pdf.js, Tesseract.js (OCR auto-hébergé), analyse multimodale facultative côté serveur.
+Technologies : React + TypeScript + Vite, Firebase (Auth, Firestore, Cloud Functions ; les documents sources sont conservés dans Firestore, sans Firebase Storage), pdf.js, Tesseract.js (OCR auto-hébergé), analyse multimodale facultative côté serveur.
 
 ---
 
@@ -37,23 +37,27 @@ Vercel héberge l'application web ; Firebase fournit les comptes, la base de don
 ### 1. Vercel
 1. Sur https://vercel.com : *Add New… > Project > Import Git Repository* et choisir le dépôt GitHub.
 2. Réglages détectés automatiquement grâce à `vercel.json` (framework Vite, commande `npm run build`, dossier `dist`).
-3. *Settings > Environment Variables* : ajouter les variables de `.env.exemple` (`VITE_FIREBASE_API_KEY`, `VITE_FIREBASE_AUTH_DOMAIN`, `VITE_FIREBASE_PROJECT_ID`, `VITE_FIREBASE_STORAGE_BUCKET`, `VITE_FIREBASE_MESSAGING_SENDER_ID`, `VITE_FIREBASE_APP_ID`, `VITE_FIREBASE_REGION`), puis *Redeploy*.
+3. *Settings > Environment Variables* : ajouter les variables de `.env.exemple` (`VITE_FIREBASE_API_KEY`, `VITE_FIREBASE_AUTH_DOMAIN`, `VITE_FIREBASE_PROJECT_ID`, `VITE_FIREBASE_MESSAGING_SENDER_ID`, `VITE_FIREBASE_APP_ID`, `VITE_FIREBASE_REGION`), puis *Redeploy*.
 4. Chaque `git push` sur la branche principale redéploie le site.
 
 ### 2. Firebase
 1. Créer un projet Firebase (offre **Blaze**, indispensable pour les Cloud Functions), région européenne (ex. `europe-west1`).
-2. Activer **Authentication > E-mail/Mot de passe**, **Firestore** et **Storage**.
+2. Activer **Authentication > E-mail/Mot de passe** et **Firestore** (Firebase Storage n'est pas utilisé).
 3. **Authentication > Paramètres > Domaines autorisés** : ajouter le domaine Vercel (ex. `vh-smart-campus.vercel.app`).
 4. Déployer les règles de sécurité et les fonctions (depuis un ordinateur) :
    ```bash
    npx firebase-tools login
    npx firebase-tools use <id-du-projet>
    (cd functions && npm install)
-   npx firebase-tools deploy --only firestore,storage,functions
+   npx firebase-tools deploy --only firestore,functions
    ```
 5. Premier administrateur : créer le compte dans **Authentication**, puis le document `utilisateurs/{uid}` dans Firestore :
    `{ email, nom, roles: ["admin"], actif: true }`.
 6. **Analyse multimodale (facultative)** : `npx firebase-tools functions:secrets:set ANTHROPIC_API_KEY`.
+
+## Importer un calendrier ICS de PRONOTE
+
+*Importer un emploi du temps* accepte aussi le calendrier exporté de PRONOTE (fichier `.ics`) d'une classe ou d'un groupe. Chaque cours devient une séance de semaine type : un cours présent les semaines A et B passe en « toutes les semaines », sinon en semaine A ou B selon le calendrier de l'établissement. Les heures sont converties à l'heure de Djerba. L'enseignant n'étant pas fourni par le fichier, le texte PRONOTE de chaque cours est conservé pour la vérification, qui reste obligatoire avant publication.
 
 ## Importer les élèves et imprimer les cartes QR
 
@@ -67,7 +71,7 @@ Vercel héberge l'application web ; Firebase fournit les comptes, la base de don
 
 ## Rôles et droits
 
-Les droits sont appliqués **côté serveur** par `firestore.rules` et `storage.rules`. L'interface ne fait que masquer ce que les règles interdisent déjà.
+Les droits sont appliqués **côté serveur** par `firestore.rules`. L'interface ne fait que masquer ce que les règles interdisent déjà.
 
 | Rôle | Peut |
 |---|---|

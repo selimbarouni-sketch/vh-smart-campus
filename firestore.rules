@@ -64,6 +64,17 @@ service cloud.firestore {
       allow write: if unDe(['admin', 'gestion_eleves', 'gestion_edt']);
     }
 
+    // Photos des élèves (data URL JPEG, 200 Ko maximum) : lecture unitaire pour afficher l'élève après un scan,
+    // jamais de liste ; écriture réservée à la gestion des élèves.
+    match /photos_eleves/{id} {
+      allow get: if unDe(['admin', 'cantine', 'bus', 'vie_scolaire', 'gestion_eleves']);
+      allow list: if false;
+      allow write: if unDe(['admin', 'gestion_eleves'])
+        && request.resource.data.image is string
+        && request.resource.data.image.size() < 200000
+        && request.resource.data.image.matches('^data:image/jpeg;base64,.*');
+    }
+
     // Jetons QR : lecture unitaire pour scanner, jamais de liste pour les agents.
     match /qr_jetons/{jeton} {
       allow get: if unDe(['admin', 'cantine', 'bus', 'vie_scolaire', 'gestion_edt', 'gestion_eleves']);

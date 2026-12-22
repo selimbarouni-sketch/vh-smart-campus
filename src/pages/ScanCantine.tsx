@@ -9,10 +9,10 @@ import type { Eleve } from '../domain/types';
 import { CALENDRIER_DEFAUT } from '../data/depot';
 
 type Resultat =
-  | { type: 'confirme'; eleve: Eleve }
-  | { type: 'doublon'; eleve: Eleve; heure: string }
-  | { type: 'refuse'; eleve: Eleve | null; raison: string; nonJournalise?: boolean }
-  | { type: 'echec'; eleve: Eleve | null; raison: string };
+  | { type: 'confirme'; eleve: Eleve; photo?: string | null }
+  | { type: 'doublon'; eleve: Eleve; heure: string; photo?: string | null }
+  | { type: 'refuse'; eleve: Eleve | null; raison: string; nonJournalise?: boolean; photo?: string | null }
+  | { type: 'echec'; eleve: Eleve | null; raison: string; photo?: string | null };
 
 export function ScanCantine() {
   const { depot, utilisateur, maintenant } = useApp();
@@ -56,22 +56,25 @@ export function ScanCantine() {
           date, service, horodatage: new Date().toISOString(), agentUid: utilisateur.uid, raison,
         });
       } catch { nonJournalise = true; }
-      afficher({ type: 'refuse', eleve, raison, nonJournalise });
+      afficher({ type: 'refuse', eleve, raison, nonJournalise, photo });
     };
     let eleve: Eleve | null = null;
+    let photo: string | null = null;
     try {
       const code = normaliserContenuQR(brut);
       if (!jetonValide(code)) return await refus(null, 'QR code invalide : ce code n’appartient pas à VH Smart Campus.');
       const id = await depot.resoudreJeton(code);
       if (!id) return await refus(null, 'QR code inconnu ou désactivé.');
+      const photoEnCours = depot.lirePhoto(id).catch(() => null); // chargée en parallèle ; son absence ne bloque jamais un passage
       eleve = await depot.lireEleve(id);
+      photo = await photoEnCours;
       const c = controlerEleve(eleve, date);
       if (!c.autorise) return await refus(eleve, c.raison);
       const r = await depot.enregistrerPassage(eleve!, service, date, utilisateur.uid);
-      if (r.statut === 'confirme') { setCompteur((n) => n + 1); afficher({ type: 'confirme', eleve: eleve! }); }
+      if (r.statut === 'confirme') { setCompteur((n) => n + 1); afficher({ type: 'confirme', eleve: eleve!, photo }); }
       else {
         const h = new Date(r.passage.horodatage).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit', timeZone: fuseau });
-        afficher({ type: 'doublon', eleve: eleve!, heure: h });
+        afficher({ type: 'doublon', eleve: eleve!, heure: h, photo });
       }
     } catch (e) {
       // L'écriture n'a pas été acquittée : le passage n'est PAS enregistré.
@@ -103,12 +106,15 @@ export function ScanCantine() {
   );
 }
 
-function Identite({ e }: { e: Eleve | null }) {
+function Identite({ e, photo }: { e: Eleve | null; photo?: string | null }) {
   if (!e) return null;
   return (
-    <div className="identite">
-      <span className="nom">{e.prenom} {e.nom}</span>
-      <span className="classe">{e.classe}</span>
+    <div className="identite-ligne">
+      {photo && <img src={photo} alt={`Photo de ${e.prenom} ${e.nom}`} className="identite-photo" data-testid="photo-scan" />}
+      <div className="identite">
+        <span className="nom">{e.prenom} {e.nom}</span>
+        <span className="classe">{e.classe}</span>
+      </div>
     </div>
   );
 }
@@ -116,12 +122,12 @@ function Identite({ e }: { e: Eleve | null }) {
 function AffichageResultat({ r }: { r: Resultat }) {
   switch (r.type) {
     case 'confirme':
-      return <div className="resultat resultat-ok" role="status" data-testid="resultat-cantine"><strong>✔ PASSAGE ENREGISTRÉ</strong><Identite e={r.eleve} /></div>;
+      return <div className="resultat resultat-ok" role="status" data-testid="resultat-cantine"><strong>✔ PASSAGE ENREGISTRÉ</strong><Identite e={r.eleve} photo={r.photo} /></div>;
     case 'doublon':
-      return <div className="resultat resultat-attention" role="alert" data-testid="resultat-cantine"><strong>⚠ DÉJÀ PASSÉ pour ce service à {r.heure}</strong><Identite e={r.eleve} /><span>Second passage non enregistré.</span></div>;
+      return <div className="resultat resultat-attention" role="alert" data-testid="resultat-cantine"><strong>⚠ DÉJÀ PASSÉ pour ce service à {r.heure}</strong><Identite e={r.eleve} photo={r.photo} /><span>Second passage non enregistré.</span></div>;
     case 'refuse':
-      return <div className="resultat resultat-erreur" role="alert" data-testid="resultat-cantine"><strong>✖ PASSAGE REFUSÉ</strong><Identite e={r.eleve} /><span>{r.raison}</span>{r.nonJournalise && <small>(refus non journalisé : réseau indisponible)</small>}</div>;
+      return <div className="resultat resultat-erreur" role="alert" data-testid="resultat-cantine"><strong>✖ PASSAGE REFUSÉ</strong><Identite e={r.eleve} photo={r.photo} /><span>{r.raison}</span>{r.nonJournalise && <small>(refus non journalisé : réseau indisponible)</small>}</div>;
     case 'echec':
-      return <div className="resultat resultat-erreur" role="alert" data-testid="resultat-cantine"><strong>✖ ÉCHEC : PASSAGE NON ENREGISTRÉ</strong><Identite e={r.eleve} /><span>{r.raison}</span><span>Faites scanner à nouveau la carte.</span></div>;
+      return <div className="resultat resultat-erreur" role="alert" data-testid="resultat-cantine"><strong>✖ ÉCHEC : PASSAGE NON ENREGISTRÉ</strong><Identite e={r.eleve} photo={r.photo} /><span>{r.raison}</span><span>Faites scanner à nouveau la carte.</span></div>;
   }
 }

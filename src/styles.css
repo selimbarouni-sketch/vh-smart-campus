@@ -139,6 +139,8 @@ fieldset { border: 1px solid var(--bord); border-radius: 8px; margin: .6rem 0; }
 .identite { display: flex; flex-direction: column; }
 .identite .nom { font-size: 1.4rem; font-weight: 800; }
 .identite .classe { font-size: 1.1rem; }
+.identite-ligne { display: flex; align-items: center; gap: .8rem; }
+.identite-photo { width: 96px; height: 123px; object-fit: cover; border-radius: 8px; border: 2px solid currentColor; background: #fff; }
 
 /* Fiche emploi du temps */
 .fiche-edt { max-width: 520px; margin: .8rem auto; display: flex; flex-direction: column; gap: .7rem; }

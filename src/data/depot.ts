@@ -54,6 +54,9 @@ export interface Depot {
   /** Crée un nouveau jeton et désactive les précédents de l'élève. */
   regenererJeton(eleveId: string): Promise<string>;
   jetonActif(eleveId: string): Promise<string | null>;
+  /** Photo de l'élève (data URL JPEG), ou null s'il n'en a pas. Affichée après un scan à la cantine. */
+  lirePhoto(eleveId: string): Promise<string | null>;
+  enregistrerPhoto(eleveId: string, image: string): Promise<void>;
 
   // Cantine
   /** Service de cantine unique, dont les horaires viennent du créneau réglé par l'administrateur. */

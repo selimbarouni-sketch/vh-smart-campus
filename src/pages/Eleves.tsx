@@ -5,8 +5,11 @@ import type { Eleve, Groupe } from '../domain/types';
 import { idGroupe, normaliserClasse } from '../domain/classes';
 import { couleurClasse } from '../domain/couleursClasses';
 import { qrAvecLogo } from '../app/qrCarte';
+import { photoVersDataUrl } from '../app/images';
+import { jetonValide, normaliserContenuQR } from '../domain/qr';
 import { analyserListeEleves, lireTableau, rapprocher, type EleveImporte } from '../domain/importEleves';
 import { dateFr, dateValide, jourDeLaSemaine } from '../domain/temps';
+import { COLONNES_CARDSTUDIO, ligneCardStudio, nomFichierCardStudio } from '../domain/exportCardStudio';
 
 const vide = (): Eleve => ({ id: '', nom: '', prenom: '', classe: '', actif: true, cantineAutorisee: true });
 
@@ -27,11 +30,77 @@ export function Eleves() {
     .sort((a, b) => a.classe.localeCompare(b.classe) || a.nom.localeCompare(b.nom));
 
   const [importer, setImporter] = useState(false);
+  const [export_, setExport] = useState(false);
+  const [photosEnCours, setPhotosEnCours] = useState<string | null>(null);
+
+  // Import des photos : chaque fichier porte le code QR de l'élève (VHSC-XXXX.jpg). Aucune photo n'est
+  // jamais placée dans le code de l'application : elles sont enregistrées dans la base, derrière la connexion.
+  const importerPhotos = async (fichiers: FileList | null) => {
+    const liste_ = Array.from(fichiers ?? []);
+    if (!liste_.length) return;
+    setMessage(null);
+    let ok = 0;
+    const inconnus: string[] = [], erreurs: string[] = [];
+    for (let i = 0; i < liste_.length; i++) {
+      const f = liste_[i];
+      setPhotosEnCours(`Photo ${i + 1}/${liste_.length}…`);
+      const code = normaliserContenuQR(f.name.replace(/\.[^.]+$/, ''));
+      if (!jetonValide(code)) { inconnus.push(f.name); continue; }
+      try {
+        const id = await depot.resoudreJeton(code);
+        if (!id) { inconnus.push(f.name); continue; }
+        await depot.enregistrerPhoto(id, await photoVersDataUrl(f));
+        ok++;
+      } catch (err) { erreurs.push(`${f.name} : ${messageErreur(err)}`); }
+    }
+    setPhotosEnCours(null);
+    setMessage(`${ok} photo(s) enregistrée(s).${inconnus.length ? ` ${inconnus.length} fichier(s) sans élève correspondant (nom différent du code QR) : ${inconnus.slice(0, 5).join(', ')}${inconnus.length > 5 ? '…' : ''}.` : ''}${erreurs.length ? ` ${erreurs.length} erreur(s) : ${erreurs.slice(0, 3).join(' ; ')}.` : ''}`);
+  };
+
+  // Export Excel pour Zebra CardStudio : élèves actifs de la classe affichée (ou de toutes), avec code QR,
+  // couleur de classe, cantine (demi-pension) et bus. Le fichier contient les codes QR : à ne pas diffuser.
+  const exporterCardStudio = async () => {
+    const cibles = liste.filter((e) => e.actif);
+    setExport(true);
+    setMessage(null);
+    try {
+      const jetons: (string | null)[] = [];
+      for (let i = 0; i < cibles.length; i += 25) {
+        jetons.push(...(await Promise.all(cibles.slice(i, i + 25).map((e) => depot.jetonActif(e.id)))));
+      }
+      const lignes = cibles.map((e, i) => ligneCardStudio(e, jetons[i]));
+      const ExcelJS = (await import('exceljs')).default;
+      const classeur = new ExcelJS.Workbook();
+      const feuille = classeur.addWorksheet('Eleves');
+      feuille.columns = COLONNES_CARDSTUDIO.map((c) => ({ header: c, key: c, width: c === 'QR' || c === 'Photo' ? 40 : 16, style: { numFmt: '@' } }));
+      feuille.addRows(lignes);
+      feuille.getRow(1).font = { bold: true };
+      feuille.views = [{ state: 'frozen', ySplit: 1 }];
+      const tampon = await classeur.xlsx.writeBuffer();
+      const url = URL.createObjectURL(new Blob([tampon], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
+      const lien = document.createElement('a');
+      lien.href = url;
+      lien.download = nomFichierCardStudio(classe, new Date());
+      lien.click();
+      URL.revokeObjectURL(url);
+      const sansQr = jetons.filter((j) => !j).length;
+      setMessage(`${lignes.length} élève(s) exporté(s) pour CardStudio.${sansQr ? ` ${sansQr} sans code QR actif : ouvrez leur fiche pour en générer un.` : ''} Ce fichier contient les codes QR des élèves : ne le partagez pas.`);
+    } catch (err) { setMessage(`Export impossible : ${messageErreur(err)}`); }
+    finally { setExport(false); }
+  };
 
   // Bus : modification directe dans la liste ; la station n'a de sens que pour un élève qui prend le bus.
   const majBus = async (e: Eleve, bus: boolean, station: string) => {
     try {
       await depot.enregistrerEleve({ ...e, bus, station: bus ? station.trim() : '' });
+      recharger();
+    } catch (err) { setMessage(messageErreur(err)); }
+  };
+
+  // Externe : élève non demi-pensionnaire (cantine non autorisée). Case cochée = externe ; décochée = cantine autorisée.
+  const majExterne = async (e: Eleve, externe: boolean) => {
+    try {
+      await depot.enregistrerEleve({ ...e, cantineAutorisee: !externe });
       recharger();
     } catch (err) { setMessage(messageErreur(err)); }
   };
@@ -50,16 +119,22 @@ export function Eleves() {
         <button className="bouton principal" onClick={() => setEdite(vide())}>+ Nouvel élève</button>
         <button className="bouton" onClick={() => setImporter(true)}>Importer une liste (Pronote, Excel, CSV)</button>
         <button className="bouton" disabled={!liste.length} onClick={() => setCartes(liste.filter((e) => e.actif))}>Imprimer les cartes QR ({liste.filter((e) => e.actif).length})</button>
+        <label className="bouton">{photosEnCours ?? 'Importer les photos'}
+          <input type="file" accept="image/jpeg,image/png,image/webp" multiple hidden disabled={!!photosEnCours} data-testid="import-photos"
+            onChange={(e) => { const f = e.target.files; importerPhotos(f).finally(() => { e.target.value = ''; }); }} />
+        </label>
+        <button className="bouton" disabled={!liste.length || export_} onClick={exporterCardStudio}>{export_ ? 'Export en cours…' : 'Exporter pour CardStudio (Excel)'}</button>
       </section>
       {edite && <FicheEleve eleve={edite} groupes={groupes ?? []} fermer={() => { setEdite(null); recharger(); }} />}
       <div className="table-defilante">
         <table>
-          <thead><tr><th>Nom</th><th>Prénom</th><th>Classe</th><th>Cantine</th><th>Bus</th><th>Station</th><th>Statut</th><th></th></tr></thead>
+          <thead><tr><th>Nom</th><th>Prénom</th><th>Classe</th><th>Cantine</th><th>Externe</th><th>Bus</th><th>Station</th><th>Statut</th><th></th></tr></thead>
           <tbody>
             {liste.map((e) => (
               <tr key={e.id}>
                 <td>{e.nom}</td><td>{e.prenom}</td><td><span className="pastille" style={{ background: couleurClasse(e.classe).fond }} />{e.classe}</td>
                 <td>{e.cantineAutorisee ? 'Autorisée' : 'Non'}{e.datesCantine?.length ? ` · ${e.datesCantine.length} lundi(s)` : ''}</td>
+                <td><input type="checkbox" aria-label={`Externe : ${e.prenom} ${e.nom}`} checked={!e.cantineAutorisee} onChange={(x) => majExterne(e, x.target.checked)} /></td>
                 <td><input type="checkbox" aria-label={`Prend le bus : ${e.prenom} ${e.nom}`} checked={!!e.bus} onChange={(x) => majBus(e, x.target.checked, e.station ?? '')} /></td>
                 <td>
                   <input

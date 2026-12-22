@@ -44,7 +44,7 @@ function versJson(v: unknown): unknown {
 
 const C = {
   utilisateurs: 'utilisateurs', eleves: 'eleves', scolarites: 'scolarites', groupes: 'groupes', jetons: 'qr_jetons',
-  config: 'config', passages: 'cantine_passages', anomalies: 'cantine_anomalies', passagesBus: 'bus_passages',
+  config: 'config', passages: 'cantine_passages', anomalies: 'cantine_anomalies', passagesBus: 'bus_passages', photos: 'photos_eleves',
   imports: 'edt_imports', versions: 'edt_versions', modifications: 'edt_modifications', sources: 'edt_sources',
 };
 
@@ -153,6 +153,16 @@ export class DepotFirebase implements Depot {
   async jetonActif(eleveId: string) {
     const s = await getDocs(query(collection(this.db, C.jetons), where('eleveId', '==', eleveId), where('actif', '==', true)));
     return s.empty ? null : s.docs[0].id;
+  }
+
+  async lirePhoto(eleveId: string) {
+    // Lecture unitaire : les règles interdisent de lister les photos.
+    const s = await getDoc(doc(this.db, C.photos, eleveId));
+    const image = s.data()?.image;
+    return s.exists() && typeof image === 'string' ? image : null;
+  }
+  async enregistrerPhoto(eleveId: string, image: string) {
+    await setDoc(doc(this.db, C.photos, eleveId), { image, majLe: new Date().toISOString() });
   }
 
   async servicesCantine() {

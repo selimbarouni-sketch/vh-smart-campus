@@ -15,6 +15,7 @@ interface Etat {
   scolarites: ScolariteEleve[];
   groupes: Groupe[];
   jetons: { jeton: string; eleveId: string; actif: boolean; creeLe: string }[];
+  photos?: Record<string, string>;
   services: ServiceCantine[];
   creneau?: CreneauCantine;
   modules?: Modules;
@@ -194,6 +195,11 @@ export class DepotMemoire implements Depot {
   }
   async jetonActif(eleveId: string) {
     return this.etat.jetons.find((j) => j.eleveId === eleveId && j.actif)?.jeton ?? null;
+  }
+
+  async lirePhoto(eleveId: string) { return this.etat.photos?.[eleveId] ?? null; }
+  async enregistrerPhoto(eleveId: string, image: string) {
+    await this.ecrire(() => { this.etat.photos = { ...this.etat.photos, [eleveId]: image }; });
   }
 
   async servicesCantine() { return [{ ...SERVICES_DEFAUT[0], ...(await this.lireCreneauCantine()) }]; }
